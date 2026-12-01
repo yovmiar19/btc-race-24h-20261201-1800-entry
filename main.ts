@@ -32,7 +32,10 @@ const PROBE_NOTIONAL = 2_000_000n;
 // Minimum buy notional: $1.
 const MIN_NOTIONAL = 1_000_000n;
 // Depth cap: size at most 0.1% of the latest close depth, so the order's
-// own price impact stays near 10 bps even if the pool thins.
+// own price impact stays near 10 bps even if the pool thins. Calibrated
+// against the kit: c_depth is USDC raw units (micro-USDC), and in the dev
+// window it sits near $680k (not the $1.38M frozen vault-side figure), so
+// the cap binds at roughly $670-680 of notional on a full-size entry.
 const DEPTH_CAP_NUM = 1n;
 const DEPTH_CAP_DEN = 1000n;
 // Warm-up: no real entries before bar 60 (0-based bar index).
@@ -377,6 +380,13 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
       return [];
     }
     if (probeStage === 'bought') {
+      // Defensive: if the probe position is gone without a sell fill
+      // (it cannot be flattened mid-window, but never let a stuck probe
+      // block real entries for the rest of the run), treat it as done.
+      if (heldQty <= 0n) {
+        probeStage = 'done';
+        return [];
+      }
       if (heldQty > 0n && pendingSellId === null) {
         const id = nextId('p');
         pendingSellId = id;
@@ -388,6 +398,11 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
     }
     if (probeStage === 'sell-sent') {
       // Sell outstanding, or rejected: re-send escalated if it came back.
+      // If the position is already gone, the probe is done.
+      if (heldQty <= 0n) {
+        probeStage = 'done';
+        return [];
+      }
       if (pendingSellId === null && heldQty > 0n) {
         const id = nextId('p');
         pendingSellId = id;
